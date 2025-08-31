@@ -8,22 +8,97 @@ use App\Services\Payments\PaymentGatewayInterface;
 use App\Jobs\IssueTickets;
 use Illuminate\Support\Facades\Storage;
 use App\Models\Ticket;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Log;
 
 
+// 1) Muestra la config REAL que ve la app (para detectar cache viejo)
+Route::get('/_diag/config', function () {
+    return response()->json([
+        'env' => [
+            'APP_ENV'         => config('app.env'),
+            'QUEUE_CONNECTION'=> config('queue.default'),
+        ],
+        'mail' => [
+            'mailer'          => config('mail.default'),
+            'host'            => config('mail.mailers.'.config('mail.default').'.host'),
+            'port'            => config('mail.mailers.'.config('mail.default').'.port'),
+            'username'        => config('mail.mailers.'.config('mail.default').'.username'),
+            'from'            => config('mail.from'),
+        ],
+        'horizon_queue'      => config('horizon.defaults.supervisor-1.queue') ?? null,
+    ]);
+});
 
-Route::get('/_debug/order/{uuid}', function (string $uuid) {
-    $order = \App\Models\Order::with('items')->whereUuid($uuid)->first();
+// 2) Ejecuta el JOB AHORA MISMO (sin cola, sin Horizon) y te dice si generó PDF
 
-    return [
-        'exists'         => (bool) $order,
-        'order_uuid'     => $order?->uuid,
-        'order_estado'   => $order?->estado,
-        'items'          => $order?->items->map->only(['id','ticket_type_id','cantidad','subtotal']),
-        'tickets_count'  => $order ? \App\Models\Ticket::whereIn('order_item_id', $order->items->pluck('id'))->count() : 0,
-        // 👇 cambiamos a disk('private')
-        'pdf_exists'     => $order ? Storage::disk('private')->exists('tickets/'.$order->uuid.'.pdf') : false,
-        'pdf_path'       => $order ? Storage::disk('private')->path('tickets/'.$order->uuid.'.pdf') : null,
-    ];
+Route::get('/_diag/issue/{uuid}', function (string $uuid) {
+    $order = Order::whereUuid($uuid)->firstOrFail();
+
+    try {
+        // corre el operario en el acto (no usa cola)
+        IssueTickets::dispatchSync($order);
+
+        $relative = 'tickets/'.$order->uuid.'.pdf';
+        return response()->json([
+            'ok'           => true,
+            'order'        => $order->uuid,
+            'tickets'      => $order->tickets()->count(),
+            'pdf_relative' => $relative,
+            'pdf_exists'   => Storage::disk('private')->exists($relative),
+        ]);
+    } catch (\Throwable $e) {
+        \Log::error('DIAG IssueTickets exploded', ['order'=>$order->uuid, 'e'=>$e]);
+        return response()->json(['ok'=>false, 'error'=>$e->getMessage()], 500);
+    }
+});
+
+// 3) Envía SOLO el mail con el PDF ya generado (sin job) y te cuenta cómo le fue
+use App\Mail\TicketsIssued;
+Route::get('/_diag/mail/{uuid}', function (string $uuid) {
+    $order = Order::whereUuid($uuid)->withCount('tickets')->firstOrFail();
+    $relative = 'tickets/'.$order->uuid.'.pdf';
+
+    $exists = Storage::disk('private')->exists($relative);
+    try {
+        Mail::to($order->email)->send(new TicketsIssued($order, $relative));
+        return response()->json([
+            'ok'          => true,
+            'order'       => $order->uuid,
+            'to'          => $order->email,
+            'pdf_exists'  => $exists,
+            'note'        => 'send() retornó OK; si no llegó, mirar logs MessageSent/Failed',
+        ]);
+    } catch (\Throwable $e) {
+        \Log::error('DIAG mail send failed', ['order'=>$order->uuid, 'e'=>$e]);
+        return response()->json([
+            'ok'         => false,
+            'order'      => $order->uuid,
+            'to'         => $order->email,
+            'pdf_exists' => $exists,
+            'error'      => $e->getMessage(),
+        ], 500);
+    }
+});
+
+Route::get('/_debug/issue/{uuid}', function (string $uuid) {
+    $order = Order::whereUuid($uuid)->firstOrFail();
+
+    try {
+        // Ejecuta el operario en el acto (sin colas)
+        IssueTickets::dispatchSync($order);       // ✅ bien: le pasás el MODELO Order
+
+
+        return [
+            'ok' => true,
+            'tickets_count' => $order->tickets()->count(),
+            'pdf_exists' => file_exists(storage_path("app/private/tickets/{$order->uuid}.pdf")),
+            'pdf_path' => storage_path("app/private/tickets/{$order->uuid}.pdf"),
+        ];
+    } catch (\Throwable $e) {
+        \Log::error('IssueTickets exploded', ['order'=>$order->uuid, 'e'=>$e]);
+        return response(['ok'=>false, 'error'=>$e->getMessage()], 500);
+    }
 });
 
 

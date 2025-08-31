@@ -4,110 +4,120 @@ namespace App\Jobs;
 
 use App\Models\Order;
 use App\Models\Ticket;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Barryvdh\DomPDF\Facade\Pdf;
-use Illuminate\Contracts\Queue\ShouldQueue;
-
-
-// Usamos BaconQrCode directo para obtener la matriz del QR
-use BaconQrCode\Common\ErrorCorrectionLevel;
-use BaconQrCode\Encoder\Encoder;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Throwable;
 
 class IssueTickets implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
-    public $tries = 3;      // reintentos
-    public $backoff = 10;   // segundos entre reintentos
-    public function __construct(public Order $order) {}
+
+    /** @var \App\Models\Order */
+    public Order $order;
+
+    /** cuántas veces reintentar si falla */
+    public int $tries = 3;
+
+    /** timeout del job en segundos */
+    public int $timeout = 120;
+
+    public function __construct(Order $order)
+    {
+        // guarda la orden dentro de la "caja"
+        $this->order = $order;
+    }
 
     public function handle(): void
     {
-        $order = $this->order->fresh(['items']);
+        // recarga desde DB con las relaciones necesarias
+        $order = $this->order->fresh(['items', 'tickets', 'tickets.ticketType']);
 
-        // Si ya hay tickets, no duplicamos
+        if (!$order) {
+            throw new \RuntimeException('Order no encontrada al ejecutar IssueTickets.');
+        }
+
+        Log::info("IssueTickets: start", ['order_id' => $order->id]);
+
+        // si ya hay tickets, no generamos de nuevo
         if ($order->tickets()->exists()) {
+            Log::info("IssueTickets: ya existían tickets, no duplico", ['order_id' => $order->id]);
             return;
         }
 
-        // 1) Crear tickets y mapear token "plano" por ticket_id
-        $qrPlainById = [];
+        // ===== crear tickets según items =====
         foreach ($order->items as $item) {
-            for ($i = 0; $i < (int)$item->cantidad; $i++) {
-                $uuid  = (string) Str::uuid();
-                $token = Str::random(32);
-                $hash  = hash('sha256', $token);
+            $cantidad = (int) ($item->cantidad ?? $item->quantity ?? 0);
 
-                $ticket = Ticket::create([
-                    'order_item_id' => $item->id,
-                    'uuid'          => $uuid,
-                    'qr_token_hash' => $hash,
-                    'estado'        => 'emitido',
+            for ($i = 0; $i < $cantidad; $i++) {
+                Ticket::create([
+                    'order_id'        => $order->id,
+                    'ticket_type_id'  => $item->ticket_type_id ?? $item->ticketType?->id,
+                    'uuid'            => (string) Str::uuid(),
+                    'token_hash'      => hash('sha256', (string) Str::uuid()), // ajusta al nombre de tu columna si difiere
                 ]);
-
-                $qrPlainById[$ticket->id] = $token;
             }
         }
 
-        // 2) Generar HTML de QR (rejilla de cuadrados) por ticket_id
-        $qrHtmlById = [];
-        foreach ($qrPlainById as $ticketId => $data) {
-            $qrHtmlById[$ticketId] = $this->buildQrHtmlGrid($data, 4); // 4px por módulo
-        }
+        // refrescamos para traer los tickets recién creados
+        $order->loadMissing(['tickets', 'tickets.ticketType']);
 
-        // 3) Renderizar PDF (1 archivo por orden)
-        $order->load('tickets', 'tickets.ticketType');
-
-        $relativePath = 'tickets/'.$order->uuid.'.pdf';
-        if (!is_dir(storage_path('app/private/tickets'))) {
-            mkdir(storage_path('app/private/tickets'), 0755, true);
-        }
+        // ===== render de la vista =====
+        $qrPlainById = []; // llena si tu blade lo usa
+        $qrHtmlById  = []; // llena si tu blade lo usa
 
         $html = view('pdf.tickets', [
             'order'       => $order,
-            'qrPlainById' => $qrPlainById, // por si lo querés en otro lado
-            'qrHtmlById'  => $qrHtmlById,  // 👈 usamos este en la vista
+            'qrPlainById' => $qrPlainById,
+            'qrHtmlById'  => $qrHtmlById,
         ])->render();
 
-        $pdf = Pdf::loadHTML($html)->setPaper('a4');
-        Storage::disk('private')->put($relativePath, $pdf->output());
+        // ===================== DEBUG (planos con sufijo UUID) =====================
+Storage::disk('private')->put("tickets/{$order->uuid}.debug.html", $html);
 
-        // 4) Enviar mail (en dev queda en log)
-        Mail::to($order->email)->send(
-            new \App\Mail\TicketsIssued($order, $relativePath)
-        );
+// Si ya usás Str::limit, asegurate de tener: use Illuminate\Support\Str;
+Storage::disk('private')->put("tickets/{$order->uuid}.debug.txt", \Illuminate\Support\Str::limit($html, 2000, '...'));
+
+// ===================== GENERAR PDF =====================
+$pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($html)
+    ->setPaper('a4')
+    ->setOption('isHtml5ParserEnabled', true)
+    ->setOption('isRemoteEnabled', true);
+
+$pdfBytes = $pdf->output();
+\Log::info('IssueTickets: PDF bytes', ['order_id' => $order->id, 'bytes' => strlen($pdfBytes)]);
+
+// UMBRAL DE SANIDAD: si es muy chico, probablemente DomPDF falló
+if (strlen($pdfBytes) < 1000) {
+    throw new \RuntimeException("PDF demasiado chico: posible error de DomPDF o HTML.");
+}
+
+// ===================== GUARDAR PDF (PLANO, DONDE TU RUTA LO ESPERA) =====================
+// 👉 ESTE ES EL PATH QUE USA TU web.php: 'tickets/{UUID}.pdf'
+$relativePdf = "tickets/{$order->uuid}.pdf";
+Storage::disk('private')->put($relativePdf, $pdfBytes);
+
+// ===================== ENVIAR MAIL =====================
+\Mail::to($order->email)->send(
+    new \App\Mail\TicketsIssued($order, $relativePdf)
+);
     }
 
     /**
-     * Construye el QR como cuadrícula HTML (sin SVG/PNG).
-     * DomPDF lo renderiza perfecto.
+     * si el job falla, deja huella clara en logs
      */
-    private function buildQrHtmlGrid(string $data, int $scale = 4): string
+    public function failed(?Throwable $exception): void
     {
-        $qr = Encoder::encode($data, ErrorCorrectionLevel::M());
-        $matrix = $qr->getMatrix();
-        $size = $matrix->getWidth();
-
-        $cell = 'display:inline-block;width:'.$scale.'px;height:'.$scale.'px;';
-        $black = $cell.'background:#000;';
-        $white = $cell.'background:#fff;';
-
-        $html = '<div style="display:inline-block;background:#fff;padding:8px;border:1px solid #000;line-height:0;">';
-        for ($y = 0; $y < $size; $y++) {
-            $html .= '<div style="line-height:0;">';
-            for ($x = 0; $x < $size; $x++) {
-                // true = negro (módulo presente), false = blanco
-                $html .= '<span style="'.($matrix->get($x, $y) ? $black : $white).'"></span>';
-            }
-            $html .= '</div>';
-        }
-        $html .= '</div>';
-
-        return $html;
+        Log::error('IssueTickets FAILED', [
+            'order_id' => $this->order->id ?? null,
+            'error'    => $exception?->getMessage(),
+        ]);
     }
 }

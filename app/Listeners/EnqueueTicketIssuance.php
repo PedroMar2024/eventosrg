@@ -10,6 +10,9 @@ class EnqueueTicketIssuance implements ShouldQueue
 {
     public function handle(OrderPaid $event): void
     {
-        IssueTickets::dispatch($event->order)->onQueue('default');
+        // 👈 El Job va a recibir el MODELO Order (no un int)
+        IssueTickets::dispatch($event->order)
+            ->afterCommit()
+            ->onQueue('default');
     }
 }
