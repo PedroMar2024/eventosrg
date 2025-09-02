@@ -37,5 +37,6 @@ return [
     'mercadopago' => [
     'public_key' => env('APP_USR-33d9cff0-75f3-4b9d-ada2-ffa22d587276'),
     'access_token' => env('APP_USR-1082179733761607-083121-6509a3ff47cd4547cc7343beab2c8f47-217067617'),
+    'webhook_secret' => env('MP_WEBHOOK_SECRET'), // <-- AGREGAR ESTA LINEA
 ],
 ];

@@ -2,62 +2,60 @@
 namespace App\Services\Payments;
 
 use App\Models\Order;
-use MercadoPago\SDK;
-use MercadoPago\Preference;
-use MercadoPago\Item;
-
-
 
 class MercadoPagoGateway implements PaymentGatewayInterface
 {
     public function createPreference(Order $order): array
     {
-        // Inicializa el SDK con la clave secreta
-        SDK::setAccessToken(config('services.mercadopago.access_token'));
+        \MercadoPago\SDK::setAccessToken(config('services.mercadopago.access_token'));
 
-        $preference = new Preference();
+        $preference = new \MercadoPago\Preference();
 
-        // Construye los items desde la orden
+        // Armar los items desde la orden
         $items = [];
-        foreach ($order->items as $item) {
-            $mpItem = new Item();
-            $mpItem->title = $item->ticketType->nombre ?? 'Entrada';
-            $mpItem->quantity = $item->cantidad;
-            $mpItem->unit_price = (float)$item->precio_unit;
-            $mpItem->currency_id = "ARS";
-            $items[] = $mpItem;
+        foreach ($order->tickets as $ticket) {
+            $items[] = [
+                'title'    => $ticket->name,
+                'quantity' => $ticket->pivot->cantidad,
+                'unit_price' => (float) $ticket->price,
+                'currency_id' => 'ARS',
+            ];
         }
         $preference->items = $items;
 
+        // URLs dinámicas desde .env
+        $baseUrl = config('app.url');
         $preference->back_urls = [
-            "success" => url("/payments/mercadopago/success/{$order->uuid}"),
-            "failure" => url("/payments/mercadopago/failure/{$order->uuid}"),
-            "pending" => url("/payments/mercadopago/pending/{$order->uuid}"),
+            'success' => $baseUrl . '/payments/mercadopago/success/' . $order->uuid,
+            'failure' => $baseUrl . '/payments/mercadopago/failure/' . $order->uuid,
+            'pending' => $baseUrl . '/payments/mercadopago/pending/' . $order->uuid,
         ];
-        $preference->auto_return = "approved";
+        $preference->notification_url = config('app.url') . '/payments/mercadopago/webhook?token=' . config('mp_webhook_secret');
 
-        // Webhook público (ngrok)
-        $preference->notification_url = config('app.url') . '/payments/mercadopago/webhook';
+        // Opcional: auto return
+        $preference->auto_return = 'approved';
+        $preference->external_reference = $order->uuid;
 
-        $preference->save();
+        try {
+            $preference->save();
 
-        // Opcional: guarda el ID de preferencia como referencia de pago
-        $order->payment_ref = $preference->id;
-        $order->payment_provider = 'mercadopago';
-        $order->save();
-
-        return [
-            'init_point' => $preference->init_point,
-            'preference_id' => $preference->id,
-        ];
-    }
-
-    public function markAsPaid(Order $order): void
-    {
-        // Marca la orden como pagada y dispara eventos si corresponde
-        if (!$order->isPaid()) {
-            $order->markAsPaid();
-            event(new \App\Events\OrderPaid($order));
+            return [
+                'preference_id' => $preference->id,
+                'init_point'    => $preference->init_point,
+            ];
+        } catch (\Exception $e) {
+            \Log::error('Error creando preferencia MercadoPago', [
+                'order_id' => $order->id,
+                'error' => $e->getMessage(),
+            ]);
+            throw $e;
         }
     }
+    public function markAsPaid(Order $order): void
+{
+    if (!$order->isPaid()) {
+        $order->markAsPaid();
+        event(new \App\Events\OrderPaid($order));
+    }
+}
 }

@@ -11,49 +11,38 @@ class MercadoPagoController extends Controller
 {
     public function pay(Order $order)
     {
-        SDK::setAccessToken(config('services.mercadopago.access_token'));
-
-        $preference = new Preference();
-
-        // Construye items reales desde la orden
-        $items = [];
-        foreach ($order->items as $item) {
-            $items[] = [
-                "title"      => $item->ticketType->nombre ?? 'Entrada',
-                "quantity"   => $item->cantidad,
-                "unit_price" => (float)$item->precio_unit,
-                "currency_id"=> "ARS",
-            ];
+        // Validar que la orden esté activa y no pagada
+        if ($order->estado === 'pagado') {
+            return redirect()->route('mercadopago.success', ['order' => $order->uuid]);
         }
-        $preference->items = $items;
-
-        // URLs de retorno con UUID
-        $preference->back_urls = [
-            "success" => url("/payments/mercadopago/success/{$order->uuid}"),
-            "failure" => url("/payments/mercadopago/failure/{$order->uuid}"),
-            "pending" => url("/payments/mercadopago/pending/{$order->uuid}"),
-        ];
-        $preference->auto_return = "approved";
-
-        // Webhook público (ngrok)
-        $preference->notification_url = config('app.url') . '/payments/mercadopago/webhook';
-
-        $preference->save();
-
-        return view('mercadopago.checkout', [
-            'preference_id' => $preference->id,
-            'init_point'    => $preference->init_point,
-            'public_key'    => config('services.mercadopago.public_key'),
-        ]);
+    
+        try {
+            // Usar el servicio para crear la preferencia
+            $mpGateway = app(\App\Services\Payments\MercadoPagoGateway::class);
+            $preferenceData = $mpGateway->createPreference($order);
+    
+            // Guardar información relevante en la orden
+            $order->payment_ref = $preferenceData['preference_id'] ?? null;
+            $order->payment_provider = 'mercadopago';
+            $order->save();
+    
+            return view('mercadopago.checkout', [
+                'preference_id' => $preferenceData['preference_id'],
+                'init_point'    => $preferenceData['init_point'],
+                'public_key'    => config('services.mercadopago.public_key'),
+            ]);
+        } catch (\Exception $e) {
+            \Log::error('Error al crear preferencia MercadoPago', [
+                'order_id' => $order->id,
+                'error' => $e->getMessage(),
+            ]);
+            return back()->withErrors('No se pudo iniciar el pago en MercadoPago. Intenta nuevamente o contacta soporte.');
+        }
     }
 
     public function success(Order $order)
     {
-        if ($order->estado !== 'pagado') {
-            $order->markAsPaid();
-            \App\Jobs\IssueTickets::dispatch($order)->onQueue('default');
-        }
-
+        // Solo mostrar la vista, sin marcar como pagada
         return view('mercadopago.success', ['order' => $order]);
     }
 
@@ -70,14 +59,44 @@ class MercadoPagoController extends Controller
     public function webhook(Request $request)
     {
         \Log::info('MercadoPago Webhook recibido', $request->all());
+    
+        $token = $request->query('token');
+    $expected = config('mp_webhook_secret');
 
-        // Procesa aquí el payment si se aprueba (debes adaptar según payload de MercadoPago)
-        // Ejemplo: $order = Order::where('payment_ref', $request->input('data.id'))->first();
-        // if ($order && $request->input('action') === 'payment.created' && $request->input('data.status') === 'approved') {
-        //     $order->markAsPaid();
-        //     \App\Jobs\IssueTickets::dispatch($order)->onQueue('default');
-        // }
-
+    if (!$token || $token !== $expected) {
+        \Log::warning('Webhook MercadoPago rechazado por token inválido', ['token' => $token]);
+        return response()->json(['error' => 'Unauthorized'], 401);
+    }
+        $topic = $request->input('type') ?? $request->input('topic');
+        $id = $request->input('data.id') ?? $request->input('id');
+    
+        if ($topic === 'payment' && $id) {
+            try {
+                \MercadoPago\SDK::setAccessToken(config('services.mercadopago.access_token'));
+                $payment = \MercadoPago\Payment::find_by_id($id);
+    
+                if ($payment && $payment->status === 'approved') {
+                    $order = \App\Models\Order::where('payment_ref', $payment->order_id)
+                        ->orWhere('payment_ref', $payment->id)
+                        ->first();
+    
+                    if ($order && $order->estado !== 'pagado') {
+                        $order->markAsPaid();
+                        \App\Jobs\IssueTickets::dispatch($order)->onQueue('default');
+                        \Log::info('Orden marcada como pagada por webhook', ['order' => $order->uuid]);
+                    }
+                }
+            } catch (\Exception $e) {
+                \Log::error('Error procesando webhook MercadoPago', [
+                    'id' => $id,
+                    'error' => $e->getMessage(),
+                ]);
+                return response()->json(['error' => $e->getMessage()], 500);
+            }
+        }
+    
         return response()->json(['received' => true]);
     }
+    
+    
 }
