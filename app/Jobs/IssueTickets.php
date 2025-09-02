@@ -14,105 +14,96 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Endroid\QrCode\QrCode;
+use Endroid\QrCode\Writer\PngWriter;
 use Throwable;
 
 class IssueTickets implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    /** @var \App\Models\Order */
     public Order $order;
-
-    /** cuántas veces reintentar si falla */
     public int $tries = 3;
-
-    /** timeout del job en segundos */
     public int $timeout = 120;
 
     public function __construct(Order $order)
     {
-        // guarda la orden dentro de la "caja"
         $this->order = $order;
     }
 
     public function handle(): void
     {
-        // recarga desde DB con las relaciones necesarias
+        // Recarga la orden con items y tickets
         $order = $this->order->fresh(['items', 'tickets', 'tickets.ticketType']);
 
         if (!$order) {
             throw new \RuntimeException('Order no encontrada al ejecutar IssueTickets.');
         }
 
-        Log::info("IssueTickets: start", ['order_id' => $order->id]);
+        Log::info("IssueTickets: inicio", ['order_id' => $order->id]);
 
-        // si ya hay tickets, no generamos de nuevo
+        // NO duplicar tickets si ya existen
         if ($order->tickets()->exists()) {
             Log::info("IssueTickets: ya existían tickets, no duplico", ['order_id' => $order->id]);
             return;
         }
 
-        // ===== crear tickets según items =====
+        $ticketCount = 0;
         foreach ($order->items as $item) {
-            $cantidad = (int) ($item->cantidad ?? $item->quantity ?? 0);
-
+            $cantidad = (int) $item->cantidad;
             for ($i = 0; $i < $cantidad; $i++) {
                 Ticket::create([
-                    'order_id'        => $order->id,
-                    'ticket_type_id'  => $item->ticket_type_id ?? $item->ticketType?->id,
+                    'order_item_id'   => $item->id,
                     'uuid'            => (string) Str::uuid(),
-                    'token_hash'      => hash('sha256', (string) Str::uuid()), // ajusta al nombre de tu columna si difiere
+                    'qr_token_hash'   => hash('sha256', (string) Str::uuid()),
+                    'ticket_type_id'  => $item->ticket_type_id ?? $item->ticketType?->id,
+                    'estado'          => 'emitido',
                 ]);
+                $ticketCount++;
             }
         }
+        Log::info("IssueTickets: tickets creados", ['order_id' => $order->id, 'total' => $ticketCount]);
 
-        // refrescamos para traer los tickets recién creados
-        $order->loadMissing(['tickets', 'tickets.ticketType']);
+        // *** REFRESCA la orden para cargar los tickets con IDs ***
+        $order = $order->fresh(['tickets', 'tickets.orderItem.ticketType.event']);
 
-        // ===== render de la vista =====
-        $qrPlainById = []; // llena si tu blade lo usa
-        $qrHtmlById  = []; // llena si tu blade lo usa
+        // Genera los QR en base64 para cada ticket
+        $qrBase64ById = [];
+        foreach ($order->tickets as $ticket) {
+            $qrCode = QrCode::create($ticket->qr_token_hash);
+            $writer = new PngWriter();
+            $result = $writer->write($qrCode);
+            $qrBase64ById[$ticket->id] = base64_encode($result->getString());
+        }
 
+        // Render HTML para PDF
         $html = view('pdf.tickets', [
             'order'       => $order,
-            'qrPlainById' => $qrPlainById,
-            'qrHtmlById'  => $qrHtmlById,
+            'qrBase64ById' => $qrBase64ById,
         ])->render();
 
-        // ===================== DEBUG (planos con sufijo UUID) =====================
-Storage::disk('private')->put("tickets/{$order->uuid}.debug.html", $html);
+        Storage::disk('private')->put("tickets/{$order->uuid}.debug.html", $html);
 
-// Si ya usás Str::limit, asegurate de tener: use Illuminate\Support\Str;
-Storage::disk('private')->put("tickets/{$order->uuid}.debug.txt", \Illuminate\Support\Str::limit($html, 2000, '...'));
+        $pdf = Pdf::loadHTML($html)
+            ->setPaper('a4')
+            ->setOption('isHtml5ParserEnabled', true)
+            ->setOption('isRemoteEnabled', true);
 
-// ===================== GENERAR PDF =====================
-$pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($html)
-    ->setPaper('a4')
-    ->setOption('isHtml5ParserEnabled', true)
-    ->setOption('isRemoteEnabled', true);
+        $pdfBytes = $pdf->output();
+        if (strlen($pdfBytes) < 1000) {
+            throw new \RuntimeException("PDF demasiado chico: posible error de DomPDF o HTML.");
+        }
 
-$pdfBytes = $pdf->output();
-\Log::info('IssueTickets: PDF bytes', ['order_id' => $order->id, 'bytes' => strlen($pdfBytes)]);
+        $relativePdf = "tickets/{$order->uuid}.pdf";
+        Storage::disk('private')->put($relativePdf, $pdfBytes);
 
-// UMBRAL DE SANIDAD: si es muy chico, probablemente DomPDF falló
-if (strlen($pdfBytes) < 1000) {
-    throw new \RuntimeException("PDF demasiado chico: posible error de DomPDF o HTML.");
-}
+        Mail::to($order->email)->send(
+            new \App\Mail\TicketsIssued($order, $relativePdf)
+        );
 
-// ===================== GUARDAR PDF (PLANO, DONDE TU RUTA LO ESPERA) =====================
-// 👉 ESTE ES EL PATH QUE USA TU web.php: 'tickets/{UUID}.pdf'
-$relativePdf = "tickets/{$order->uuid}.pdf";
-Storage::disk('private')->put($relativePdf, $pdfBytes);
-
-// ===================== ENVIAR MAIL =====================
-\Mail::to($order->email)->send(
-    new \App\Mail\TicketsIssued($order, $relativePdf)
-);
+        Log::info("IssueTickets: PDF generado y mail enviado", ['order_id' => $order->id]);
     }
 
-    /**
-     * si el job falla, deja huella clara en logs
-     */
     public function failed(?Throwable $exception): void
     {
         Log::error('IssueTickets FAILED', [

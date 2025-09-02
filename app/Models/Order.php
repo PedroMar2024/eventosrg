@@ -19,9 +19,9 @@ class Order extends Model
     ];
 
     // orders.id  ← order_items.order_id
-    public function items(): HasMany
+    public function items()
     {
-        return $this->hasMany(OrderItem::class, 'order_id', 'id');
+        return $this->hasMany(\App\Models\OrderItem::class, 'order_id');
     }
 
     // orders.id → order_items.order_id → tickets.order_item_id

@@ -10,7 +10,7 @@
 
   {{-- Link directo a descargar el PDF de esta orden --}}
   <p>
-    <a href="{{ route('tickets.download', ['order' => $uuid]) }}">
+  <a href="{{ route('tickets.download', ['uuid' => $uuid]) }}">
       Descargar tus entradas (PDF)
     </a>
   </p>

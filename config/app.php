@@ -65,6 +65,12 @@ return [
     |
     */
 
+
+    'providers' => [
+    // Otros providers...
+
+    App\Providers\MercadoPagoServiceProvider::class, // ← añade esta línea
+],
     'timezone' => 'UTC',
 
     /*

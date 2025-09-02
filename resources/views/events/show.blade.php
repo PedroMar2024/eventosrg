@@ -24,7 +24,7 @@
       </div>
     @endforeach
 
-    <button type="submit">Pagar (simulado)</button>
+    <button type="submit">Pagar con MercadoPago</button>
   </form>
 
   <p><a href="{{ route('events.index') }}">← Volver</a></p>

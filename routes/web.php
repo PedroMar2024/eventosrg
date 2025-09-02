@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Storage;
 use App\Models\Ticket;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
+use App\Http\Controllers\TicketController;
+use App\Http\Controllers\MercadoPagoController;
 
 
 // 1) Muestra la config REAL que ve la app (para detectar cache viejo)
@@ -127,11 +129,36 @@ Route::get('/payments/fake/{order:uuid}', function (Order $order, PaymentGateway
     return redirect()->route('tickets.thankyou', ['order' => $order->uuid]);
 })->name('payments.fake');
 
+// Vista intermedia para estado del ticket
+Route::get('/tickets/{uuid}/show', [TicketController::class, 'show'])->name('tickets.show');
+
+// Ruta para verificar si el PDF ya está generado (usada por JS)
+Route::get('/tickets/status/{uuid}', [TicketController::class, 'status'])->name('tickets.status');
+
+// Ruta para descargar el PDF cuando ya está disponible
+Route::get('/tickets/download/{uuid}', [TicketController::class, 'download'])->name('tickets.download');
+
+
+
 
 // Gracias
 Route::get('/tickets/thankyou/{order}', function (string $uuid) {
     return view('thankyou', ['uuid' => $uuid]);
 })->name('tickets.thankyou');
 
+//mercadopago
+// Iniciar pago MercadoPago (por UUID de la orden)
+Route::get('/payments/mercadopago/{order:uuid}', [MercadoPagoController::class, 'pay'])->name('mercadopago.pay');
+
+// Callbacks de MercadoPago (por UUID de la orden)
+Route::get('/payments/mercadopago/success/{order:uuid}', [MercadoPagoController::class, 'success'])->name('mercadopago.success');
+Route::get('/payments/mercadopago/failure/{order:uuid}', [MercadoPagoController::class, 'failure'])->name('mercadopago.failure');
+Route::get('/payments/mercadopago/pending/{order:uuid}', [MercadoPagoController::class, 'pending'])->name('mercadopago.pending');
+
+// Webhook (notificación asincrónica de MercadoPago)
+Route::post('/payments/mercadopago/webhook', [MercadoPagoController::class, 'webhook'])->name('mercadopago.webhook');
 // Home simple
 Route::get('/', fn() => redirect()->route('events.index'));
+
+
+
