@@ -3,6 +3,7 @@
     use Illuminate\Foundation\Application;
     use Illuminate\Foundation\Configuration\Exceptions;
     use Illuminate\Foundation\Configuration\Middleware;
+    use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
     
     return Application::configure(basePath: dirname(__DIR__))
         ->withRouting(
@@ -11,7 +12,14 @@
             health: '/up',
         )
         ->withMiddleware(function (Middleware $middleware) {
-            // middlewares globales si los necesitás
+            // Agrega el middleware CSRF y su exclusión manualmente
+            $middleware->append([
+                new class extends VerifyCsrfToken {
+                    protected $except = [
+                        'payments/mercadopago/webhook', // ← aquí excluyes tu webhook
+                    ];
+                }
+            ]);
         })
         ->withExceptions(function (Exceptions $exceptions) {
             // manejo de excepciones si lo necesitás

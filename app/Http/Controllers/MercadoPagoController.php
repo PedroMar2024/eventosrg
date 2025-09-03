@@ -63,7 +63,7 @@ class MercadoPagoController extends Controller
         \Log::info('MercadoPago Webhook recibido', $request->all());
 
         $token = $request->query('token');
-        $expected = config('mp_webhook_secret');
+        $expected = config('services.mercadopago.webhook_secret');
 
         if (!$token || $token !== $expected) {
             \Log::warning('Webhook MercadoPago rechazado por token inválido', ['token' => $token]);
@@ -78,17 +78,25 @@ class MercadoPagoController extends Controller
                 MercadoPagoConfig::setAccessToken(config('services.mercadopago.access_token'));
                 $client = new PaymentClient();
                 $payment = $client->get($id);
-
+        
+                \Log::info('Webhook: payment recibido', ['id' => $id, 'status' => $payment->status, 'order_id' => $payment->order_id]);
+        
                 if ($payment && $payment->status === 'approved') {
                     $order = \App\Models\Order::where('payment_ref', $payment->order_id)
                         ->orWhere('payment_ref', $payment->id)
                         ->first();
-
+        
+                    \Log::info('Webhook: order encontrada', ['order' => $order ? $order->uuid : 'no encontrada', 'estado' => $order ? $order->estado : 'n/a']);
+        
                     if ($order && $order->estado !== 'pagado') {
                         $order->markAsPaid();
                         \App\Jobs\IssueTickets::dispatch($order)->onQueue('default');
-                        \Log::info('Orden marcada como pagada por webhook', ['order' => $order->uuid]);
+                        \Log::info('Orden marcada como pagada y job despachado', ['order' => $order->uuid]);
+                    } else {
+                        \Log::warning('Orden ya estaba pagada o no encontrada', ['order' => $order ? $order->uuid : 'no encontrada']);
                     }
+                } else {
+                    \Log::warning('El pago no está aprobado', ['id' => $id, 'status' => $payment ? $payment->status : 'no payment']);
                 }
             } catch (MPApiException $e) {
                 \Log::error('Error API MercadoPago en webhook', [

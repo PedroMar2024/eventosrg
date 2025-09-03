@@ -37,7 +37,8 @@ class MercadoPagoGateway implements PaymentGatewayInterface
             'failure' => $baseUrl . '/payments/mercadopago/failure/' . $order->uuid,
             'pending' => $baseUrl . '/payments/mercadopago/pending/' . $order->uuid,
         ],
-        'notification_url' => $baseUrl . '/payments/mercadopago/webhook?token=' . config('mp_webhook_secret'),
+        
+        'notification_url' => $baseUrl . '/payments/mercadopago/webhook?token=' . config('services.mercadopago.webhook_secret'),
         'auto_return' => 'approved',
         'external_reference' => $order->uuid,
     ];

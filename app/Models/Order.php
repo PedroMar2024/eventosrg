@@ -48,4 +48,5 @@ class Order extends Model
             $this->forceFill(['estado' => 'pagado'])->save();
         }
     }
+    
 }
