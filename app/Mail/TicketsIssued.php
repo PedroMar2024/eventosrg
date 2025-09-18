@@ -24,17 +24,17 @@ class TicketsIssued extends Mailable
              ->view('emails.tickets')
              ->with([
                  'order'       => $this->order,
-                 'downloadUrl' => route('tickets.download', ['order' => $this->order->uuid]),
+                 'downloadUrl' => route('tickets.download', ['uuid' => $this->order->uuid]), // <-- FIX
              ]);
 
-             if (\Storage::disk('private')->exists($this->relativePdfPath)) {
-                $this->attachFromStorageDisk(
-                    'private',
-                    $this->relativePdfPath,
-                    'Entradas.pdf',
-                    ['mime' => 'application/pdf']
-                );
-            }
+        if (\Storage::disk('private')->exists($this->relativePdfPath)) {
+            $this->attachFromStorageDisk(
+                'private',
+                $this->relativePdfPath,
+                'Entradas.pdf',
+                ['mime' => 'application/pdf']
+            );
+        }
 
         return $this;
     }

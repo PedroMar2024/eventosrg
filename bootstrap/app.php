@@ -3,7 +3,8 @@
     use Illuminate\Foundation\Application;
     use Illuminate\Foundation\Configuration\Exceptions;
     use Illuminate\Foundation\Configuration\Middleware;
-    use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
+    use App\Http\Middleware\VerifyCsrfToken; // ← CORRECTO, tu clase personalizada
+    use Illuminate\Session\Middleware\StartSession; // ← Importá el middleware de sesión
     
     return Application::configure(basePath: dirname(__DIR__))
         ->withRouting(
@@ -12,13 +13,10 @@
             health: '/up',
         )
         ->withMiddleware(function (Middleware $middleware) {
-            // Agrega el middleware CSRF y su exclusión manualmente
-            $middleware->append([
-                new class extends VerifyCsrfToken {
-                    protected $except = [
-                        'payments/mercadopago/webhook', // ← aquí excluyes tu webhook
-                    ];
-                }
+            // Habilita sesión para las rutas web
+            $middleware->web([
+                StartSession::class,
+                VerifyCsrfToken::class, // si querés tu excepción de CSRF
             ]);
         })
         ->withExceptions(function (Exceptions $exceptions) {
