@@ -82,12 +82,12 @@ class MercadoPagoController extends Controller
                 \Log::info('Webhook: payment recibido', ['id' => $id, 'status' => $payment->status, 'order_id' => $payment->order_id]);
         
                 if ($payment && $payment->status === 'approved') {
-                    $order = \App\Models\Order::where('payment_ref', $payment->order_id)
-                        ->orWhere('payment_ref', $payment->id)
+                    $order = \App\Models\Order::where('payment_ref', $payment->id)
+                        ->orWhere('uuid', $payment->external_reference)
                         ->first();
-        
+                
                     \Log::info('Webhook: order encontrada', ['order' => $order ? $order->uuid : 'no encontrada', 'estado' => $order ? $order->estado : 'n/a']);
-        
+                
                     if ($order && $order->estado !== 'pagado') {
                         $order->markAsPaid();
                         \App\Jobs\IssueTickets::dispatch($order)->onQueue('default');

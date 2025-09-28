@@ -139,26 +139,29 @@ Route::get('/tickets/status/{uuid}', [TicketController::class, 'status'])->name(
 Route::get('/tickets/download/{uuid}', [TicketController::class, 'download'])->name('tickets.download');
 
 
+// Iniciar pago (link que usás en tu app)
+Route::get('/payments/mercadopago/{order:uuid}', [MercadoPagoController::class, 'pay'])->name('mercadopago.pay');
 
+// Back URLs (las que MercadoPago usa para redirigir al usuario)
+Route::get('/payments/mercadopago/success/{order:uuid}', [MercadoPagoController::class, 'success'])->name('mercadopago.success');
+Route::get('/payments/mercadopago/failure/{order:uuid}', [MercadoPagoController::class, 'failure'])->name('mercadopago.failure');
+Route::get('/payments/mercadopago/pending/{order:uuid}', [MercadoPagoController::class, 'pending'])->name('mercadopago.pending');
 
 // Gracias
 Route::get('/tickets/thankyou/{order}', function (string $uuid) {
     return view('thankyou', ['uuid' => $uuid]);
 })->name('tickets.thankyou');
 
-//mercadopago
-// Iniciar pago MercadoPago (por UUID de la orden)
-Route::get('/payments/mercadopago/{order:uuid}', [MercadoPagoController::class, 'pay'])->name('mercadopago.pay');
 
-// Callbacks de MercadoPago (por UUID de la orden)
-Route::get('/payments/mercadopago/success/{order:uuid}', [MercadoPagoController::class, 'success'])->name('mercadopago.success');
-Route::get('/payments/mercadopago/failure/{order:uuid}', [MercadoPagoController::class, 'failure'])->name('mercadopago.failure');
-Route::get('/payments/mercadopago/pending/{order:uuid}', [MercadoPagoController::class, 'pending'])->name('mercadopago.pending');
 
-// Webhook (notificación asincrónica de MercadoPago)
-Route::post('/payments/mercadopago/webhook', [MercadoPagoController::class, 'webhook'])->name('mercadopago.webhook');
+
 // Home simple
 Route::get('/', fn() => redirect()->route('events.index'));
 
-
+Route::get('/_diag/webhook', function() {
+    return [
+        'env' => env('MP_WEBHOOK_SECRET'),
+        'config' => config('services.mercadopago.webhook_secret')
+    ];
+});
 
