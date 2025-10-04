@@ -29,7 +29,7 @@ class MercadoPagoController extends Controller
             $order->save();
 
             return view('mercadopago.checkout', [
-                'preference_id' => $preferenceData['preference_id'],
+                'preference_id' => $preferenceData['preference_id'] ?? null,
                 'init_point'    => $preferenceData['init_point'],
                 'public_key'    => config('services.mercadopago.public_key'),
             ]);
@@ -73,22 +73,40 @@ class MercadoPagoController extends Controller
         $topic = $request->input('type') ?? $request->input('topic');
         $id = $request->input('data.id') ?? $request->input('id');
 
+        // Procesamos solo pagos; para merchant_order devolvemos 200 rápido
+        if ($topic === 'merchant_order') {
+            \Log::info('Webhook merchant_order ignorado (200 OK rápido)', ['id' => $id]);
+            return response()->json(['received' => true]);
+        }
+
         if ($topic === 'payment' && $id) {
             try {
                 MercadoPagoConfig::setAccessToken(config('services.mercadopago.access_token'));
                 $client = new PaymentClient();
                 $payment = $client->get($id);
-        
-                \Log::info('Webhook: payment recibido', ['id' => $id, 'status' => $payment->status, 'order_id' => $payment->order_id]);
-        
-                if ($payment && $payment->status === 'approved') {
-                    $order = \App\Models\Order::where('payment_ref', $payment->id)
-                        ->orWhere('uuid', $payment->external_reference)
+
+                $status = $payment->status ?? null;
+                $paymentId = $payment->id ?? $id;
+                $externalRef = $payment->external_reference ?? null;
+
+                \Log::info('Webhook: payment recibido', [
+                    'id' => $paymentId,
+                    'status' => $status,
+                    'external_reference' => $externalRef,
+                ]);
+
+                if ($status === 'approved') {
+                    // Buscamos por external_reference (UUID de tu orden) y como fallback por payment_ref = id de pago
+                    $order = \App\Models\Order::where('uuid', $externalRef)
+                        ->orWhere('payment_ref', $paymentId)
                         ->first();
-                
-                    \Log::info('Webhook: order encontrada', ['order' => $order ? $order->uuid : 'no encontrada', 'estado' => $order ? $order->estado : 'n/a']);
-                
-                    if ($order && $order->estado !== 'pagado') {
+
+                    \Log::info('Webhook: order encontrada', [
+                        'order' => $order ? $order->uuid : 'no encontrada',
+                        'estado' => $order ? $order->estado : 'n/a'
+                    ]);
+
+                    if ($order && !$order->isPaid()) {
                         $order->markAsPaid();
                         \App\Jobs\IssueTickets::dispatch($order)->onQueue('default');
                         \Log::info('Orden marcada como pagada y job despachado', ['order' => $order->uuid]);
@@ -96,21 +114,27 @@ class MercadoPagoController extends Controller
                         \Log::warning('Orden ya estaba pagada o no encontrada', ['order' => $order ? $order->uuid : 'no encontrada']);
                     }
                 } else {
-                    \Log::warning('El pago no está aprobado', ['id' => $id, 'status' => $payment ? $payment->status : 'no payment']);
+                    \Log::warning('El pago no está aprobado', ['id' => $paymentId, 'status' => $status]);
                 }
             } catch (MPApiException $e) {
                 \Log::error('Error API MercadoPago en webhook', [
                     'id' => $id,
-                    'error' => $e->getApiResponse()->getContent(),
+                    'status' => optional($e->getApiResponse())->getStatusCode(),
+                    'error' => optional($e->getApiResponse())->getContent(),
+                    'message' => $e->getMessage(),
                 ]);
-                return response()->json(['error' => $e->getApiResponse()->getContent()], 500);
-            } catch (\Exception $e) {
+                // Para evitar reintentos infinitos de MP, devolvemos 200 aunque logueamos el error
+                return response()->json(['received' => true]);
+            } catch (\Throwable $e) {
                 \Log::error('Error procesando webhook MercadoPago', [
                     'id' => $id,
                     'error' => $e->getMessage(),
                 ]);
-                return response()->json(['error' => $e->getMessage()], 500);
+                // Evitamos reintentos infinitos
+                return response()->json(['received' => true]);
             }
+        } else {
+            \Log::warning('Webhook desconocido o sin id', ['topic' => $topic, 'id' => $id]);
         }
 
         return response()->json(['received' => true]);

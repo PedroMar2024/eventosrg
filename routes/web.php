@@ -34,6 +34,11 @@ Route::get('/_diag/config', function () {
 
 // 2) Ejecuta el JOB AHORA MISMO (sin cola, sin Horizon) y te dice si generó PDF
 
+
+// Fallback si alguien entra por GET a /checkout (evita 405)
+Route::get('/checkout', fn() => redirect()->route('events.index'));
+
+
 Route::get('/_diag/issue/{uuid}', function (string $uuid) {
     $order = Order::whereUuid($uuid)->firstOrFail();
 
@@ -116,6 +121,8 @@ Route::get('/events/{slug}', [EventController::class, 'show'])->name('events.sho
 
 // Checkout mínimo (invitado)
 Route::post('/checkout', [CheckoutController::class, 'store'])->name('checkout.store');
+
+
 
 // Pago simulado (marca la orden como pagada y redirige a "gracias")
 
